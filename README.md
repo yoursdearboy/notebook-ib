@@ -144,6 +144,36 @@ RAG_DATABASE_URL=postgresql+psycopg://rag:rag@localhost:6024/rag_test EMBEDDING_
 RAG_TEST_DATABASE_URL=postgresql+psycopg://rag:rag@localhost:6024/rag_test uv run pytest tests/test_storage.py -q
 ```
 
+### Issue 12 local acceptance tests
+
+Set `ISSUE12_PDF` to the original `bio.pdf` to enable these tests. The PDF
+is verified by checksum and stays outside the repository. Set
+`ISSUE12_BGE_MODEL` to a local BAAI/bge-m3 snapshot. The rank test uses the
+standard indexer and search against a temporary pgvector database. Set
+`ISSUE12_DATABASE_URL` to a local PostgreSQL database URL for a user with
+permission to create databases. The test creates and removes its own database.
+
+The answer and judge calibration tests use Ollama on `127.0.0.1:11434`.
+Make `qwen3:4b` available in Ollama for both answer generation and judging.
+Use `ISSUE12_CHAT_MODEL` to test another local answer model. LangSmith
+tracing is disabled for these calls.
+
+For the citation browser test, point `ISSUE12_PDFJS_DIR` to the unpacked
+`pdfjs-dist@5.4.624` package directory. The test serves those assets locally.
+Install Chromium with `uv run --group eval playwright install chromium`, or
+set `ISSUE12_CHROMIUM` to an existing Chromium executable.
+
+```sh
+ISSUE12_PDF=~/bio.pdf \
+ISSUE12_BGE_MODEL=/path/to/bge-m3 \
+ISSUE12_DATABASE_URL=postgresql+psycopg://rag:rag@localhost:6024/postgres \
+ISSUE12_PDFJS_DIR=/path/to/pdfjs-dist \
+uv run --group eval pytest tests/test_issue_12.py -q
+```
+
+Use `-k ranks_first`, `-k 'generated_answer or calibration'`, or `-k citation`
+to run checks independently with just the prerequisites for that check.
+
 To stop PostgreSQL while preserving its data, run:
 
 ```sh

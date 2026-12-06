@@ -38,6 +38,11 @@ dev = [
     "pytest>=8.4",
     "ruff>=0.17.5",
 ]
+eval = [
+    "langchain-ollama>=1.0",
+    "openevals>=0.2",
+    "playwright>=1.51",
+]
 webui = [
     "open-webui>=0.8.8",
     "audioop-lts>=0.2.2; python_version >= '3.13'",
