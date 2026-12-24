@@ -91,7 +91,7 @@ Retrieved references:
 
 Reindex a source after editing it. Each successful indexing operation replaces all stored chunks for that source, including chunks from an older, longer version. Files removed from a directory are not automatically removed from the index. PostgreSQL stores the index across runs.
 
-PDF ingestion extracts embedded text with the `pypdf` loader; scanned PDFs without a text layer are not supported. Retrieval can return irrelevant passages, so the model is instructed to abstain when evidence is insufficient. Citation numbers are checked against retrieved chunks, and every retrieved chunk is shown in the reference list. These checks help trace an answer but cannot guarantee that each claim is supported by its citation.
+PDF ingestion extracts embedded text with the `pypdf` loader; scanned PDFs without a text layer are not supported. Retrieval can return irrelevant passages, so the model is instructed to abstain when evidence is insufficient. An answer that cites nothing is replaced by that abstention (in Russian for a Russian question, otherwise in English). Citation numbers are checked against retrieved chunks, renumbered in order of first use, and only cited chunks are shown in the reference list. These checks help trace an answer but cannot guarantee that each claim is supported by its citation.
 
 ## Open WebUI configuration
 

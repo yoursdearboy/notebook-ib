@@ -1,5 +1,7 @@
+import json
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.documents import Document
 from pypdf import PdfWriter
@@ -119,3 +121,58 @@ def test_title_names_the_citation_and_the_viewer_link(tmp_path, monkeypatch):
     assert citation["source"]["name"] == "Annual report"
     args = parse_qs(urlsplit(citation["source"]["embed_url"]).query)
     assert args["title"] == ["Annual report"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "answer", "pages"),
+    [
+        (
+            "Четвертичная [3], третичная [2], снова [3].",
+            "Четвертичная [1], третичная [2], снова [1].",
+            ["17", "16"],
+        ),
+        ("INSUFFICIENT_EVIDENCE", None, []),
+    ],
+)
+def test_streamed_citation_pages(tmp_path, monkeypatch, reply, answer, pages):
+    monkeypatch.setenv("NOTEBOOK_ASSETS_ROOT", str(tmp_path))
+    monkeypatch.setenv("NOTEBOOK_ASSETS_BASE_URL", "http://testserver")
+    monkeypatch.setenv("NOTEBOOK_ASSETS_LINK_SECRET", "test-only")
+    (tmp_path / "bio.pdf").touch()
+    documents = [
+        Document(page_content=f"page {page}", metadata={"source": "bio.pdf", "page": page})
+        for page in (15, 16, 17)
+    ]
+
+    class Model:
+        def invoke(self, prompt):
+            return reply
+
+    monkeypatch.setattr("notebook.api.init_embeddings", lambda model: None)
+    monkeypatch.setattr("notebook.api.init_chat_model", lambda model: Model())
+    monkeypatch.setattr(
+        "notebook.api.IndexStore.search", lambda self, question, k: documents
+    )
+
+    with TestClient(create_app(Config())) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "messages": [{"role": "user", "content": "Уровни структуры белка?"}],
+                "stream": True,
+            },
+        )
+
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.text.splitlines()
+        if line.startswith("data: {")
+    ]
+    sources = [e["event"]["data"]["source"] for e in events if "event" in e]
+    content = "".join(e["choices"][0]["delta"].get("content", "") for e in events)
+    assert [parse_qs(urlsplit(s["embed_url"]).query)["page"][0] for s in sources] == pages
+    assert all("bio.pdf" in s["id"] for s in sources)
+    if answer:
+        assert content == answer
+    else:
+        assert "недостаточно" in content

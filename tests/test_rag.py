@@ -308,3 +308,71 @@ def test_ranking_is_unchanged_without_room_or_a_continuation(
     store, _ = reranking_store(monkeypatch, pool, scorer)
 
     assert store.search("q", k) == ranked[:k]
+
+
+def answer_with(
+    tmp_path: Path, reply: str, question: str = "Что такое белок?"
+) -> tuple[dict, list[Document]]:
+    documents = pool_of(tmp_path, "first", "second", "third")
+    graph = build_graph(FakeStore(documents, []), FakeModel(reply), k=3)
+    return graph.invoke({"question": question}), documents
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected", "cited"),
+    [
+        ("A [3] B [2] A [3]", "A [1] B [2] A [1]", [2, 1]),
+        ("Both [3, 1].", "Both [1][2].", [2, 0]),
+    ],
+)
+def test_citations_are_numbered_by_first_use(
+    reply: str, expected: str, cited: list[int], tmp_path: Path
+) -> None:
+    state, docs = answer_with(tmp_path, reply)
+
+    assert state["answer"] == expected
+    assert state["documents"] == [docs[index] for index in cited]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Белок состоит из аминокислот.",
+        "INSUFFICIENT_EVIDENCE",
+        "INSUFFICIENT_EVIDENCE [1]",
+    ],
+)
+@pytest.mark.parametrize(
+    ("question", "phrase"),
+    [
+        ("Объясни CRISPR-Cas9.", "недостаточно"),
+        ("Explain CRISPR-Cas9.", "not contain enough evidence"),
+    ],
+)
+def test_uncited_or_unsupported_answers_abstain_in_the_question_language(
+    reply: str, question: str, phrase: str, tmp_path: Path
+) -> None:
+    state, _ = answer_with(tmp_path, reply, question)
+
+    assert phrase in state["answer"]
+    assert reply not in state["answer"]
+    assert state["documents"] == []
+
+
+@pytest.mark.parametrize("reply", ["Claim [4]", "Claim [0]", "Claim [1, 7]"])
+def test_unknown_reference_is_rejected(reply: str, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="unknown reference"):
+        answer_with(tmp_path, reply)
+
+
+def test_prompt_demands_grounded_cited_answers_in_the_question_language(
+    tmp_path: Path,
+) -> None:
+    model = FakeModel()
+    build_graph(FakeStore(pool_of(tmp_path, "a"), []), model, k=1).invoke(
+        {"question": "q"}
+    )
+
+    instructions = model.prompts[0][0].content
+    for required in ("language of the question", "terminology", "INSUFFICIENT_EVIDENCE"):
+        assert required in instructions
