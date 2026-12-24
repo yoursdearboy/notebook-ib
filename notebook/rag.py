@@ -19,6 +19,7 @@ from sqlalchemy import text as sql_text
 from typing_extensions import TypedDict
 
 from notebook.config import Config
+from notebook.conversation import Turn
 
 __all__ = [
     "IndexStore",
@@ -184,6 +185,9 @@ class IndexStore:
 
 class RagState(TypedDict, total=False):
     question: str
+    # Absent for the single-question CLI; empty for the first message of a chat.
+    history: tuple[Turn, ...]
+    incomplete: bool
     documents: list[Document]
     answer: str
 

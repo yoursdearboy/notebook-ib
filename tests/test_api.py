@@ -1,11 +1,14 @@
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from langchain_core.documents import Document
 from pypdf import PdfWriter
 
-from notebook.api import _source_event, create_app
+from notebook.api import ChatMessage, _chat_input, _source_event, create_app
 from notebook.config import Config
+from notebook.conversation import Turn
 from notebook.rag import build_references
 
 
@@ -119,3 +122,39 @@ def test_title_names_the_citation_and_the_viewer_link(tmp_path, monkeypatch):
     assert citation["source"]["name"] == "Annual report"
     args = parse_qs(urlsplit(citation["source"]["embed_url"]).query)
     assert args["title"] == ["Annual report"]
+
+
+def _msg(role, content):
+    return ChatMessage(role=role, content=content)
+
+
+def test_active_history():
+    state = _chat_input(
+        [
+            _msg("system", "rules"),
+            _msg("user", "Q"),
+            _msg("assistant", "A"),
+            _msg("tool", "ignore"),
+            _msg("assistant", None),
+            _msg("user", [{"type": "text", "text": "More?"}]),
+            _msg("assistant", "late"),
+        ]
+    )
+    assert state["question"] == "More?"
+    assert state["history"] == (Turn("user", "Q"), Turn("assistant", "A"))
+    assert not state["incomplete"]
+
+
+def test_first_message_has_an_empty_history():
+    assert _chat_input([_msg("user", "Q")])["history"] == ()
+
+
+def test_history_that_starts_with_a_reply_is_incomplete():
+    state = _chat_input([_msg("assistant", "A"), _msg("user", "First answer?")])
+    assert state["incomplete"]
+
+
+def test_no_question():
+    with pytest.raises(HTTPException) as exc:
+        _chat_input([_msg("user", " ")])
+    assert exc.value.status_code == 400
