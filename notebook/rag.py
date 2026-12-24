@@ -5,6 +5,7 @@ import json
 import math
 import re
 import uuid
+from dataclasses import replace
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -23,11 +24,15 @@ from notebook.conversation import Turn
 
 __all__ = [
     "IndexStore",
+    "MissingSource",
     "RagState",
     "Reference",
+    "bind_sources",
     "build_graph",
     "build_references",
 ]
+
+_CITATION = re.compile(r"\[(\d+)\]")
 
 
 class IndexStore:
@@ -188,12 +193,49 @@ class RagState(TypedDict, total=False):
     # Absent for the single-question CLI; empty for the first message of a chat.
     history: tuple[Turn, ...]
     incomplete: bool
+    # Documents behind the [n] markers of a reply, by its offset in history.
+    sources: dict[int, tuple[Document, ...]]
     documents: list[Document]
     answer: str
 
 
+class MissingSource(ValueError):
+    """An earlier reply cites a source that is not known for that reply."""
+
+
+def bind_sources(
+    turns: tuple[Turn, ...],
+    sources: dict[int, tuple[Document, ...]],
+    positions: list[int],
+) -> tuple[tuple[Turn, ...], list[Document]]:
+    """Select turns and give their citations one shared numbering.
+
+    Each reply numbers its own sources from 1, so [1] in two replies can mean
+    different pages. The result numbers them in order of first use.
+    """
+    numbers: dict[tuple[int, int], int] = {}
+    documents: list[Document] = []
+    selected: list[Turn] = []
+    for position in positions:
+        known = sources.get(position, ())
+
+        def renumber(match: re.Match[str]) -> str:
+            local = int(match[1])
+            if not 1 <= local <= len(known):
+                raise MissingSource(f"No source is known for reference [{local}].")
+            key = (position, local)
+            if key not in numbers:
+                documents.append(known[local - 1])
+                numbers[key] = len(documents)
+            return f"[{numbers[key]}]"
+
+        turn = turns[position]
+        selected.append(replace(turn, text=_CITATION.sub(renumber, turn.text)))
+    return tuple(selected), documents
+
+
 def _validate_citations(answer: str, reference_count: int) -> None:
-    for citation in re.findall(r"\[(\d+)\]", answer):
+    for citation in _CITATION.findall(answer):
         if int(citation) < 1 or int(citation) > reference_count:
             raise ValueError(f"The answer contains an unknown reference [{citation}].")
 

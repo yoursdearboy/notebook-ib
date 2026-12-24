@@ -9,8 +9,11 @@ from langchain_core.documents import Document
 from langchain_core.messages import AIMessage
 
 from notebook.config import Config
+from notebook.conversation import Turn
 from notebook.rag import (
     IndexStore,
+    MissingSource,
+    bind_sources,
     build_graph,
 )
 
@@ -149,3 +152,36 @@ def test_search_without_embeddings_raises_runtime_error(
 
     with pytest.raises(RuntimeError, match="Embeddings"):
         store.search("q", 1)
+
+
+def test_two_local_ones(tmp_path: Path) -> None:
+    pdf = tmp_path / "course.pdf"
+    a, b = doc(pdf, "protein", page=2), doc(pdf, "DNA", page=7)
+    turns = (Turn("assistant", "A [1]"), Turn("assistant", "B [1]"))
+    selected, docs = bind_sources(turns, {0: (a,), 1: (b,)}, [0, 1])
+    assert [t.text for t in selected] == ["A [1]", "B [2]"]
+    assert docs == [a, b]
+    assert bind_sources(turns, {0: (a,)}, [0]) == ((turns[0],), [a])
+
+
+def test_markers_are_renumbered_in_first_use_order(tmp_path: Path) -> None:
+    pdf = tmp_path / "course.pdf"
+    a, b = doc(pdf, "first", page=2), doc(pdf, "second", page=2)
+    turns = (Turn("assistant", "X [2], Y [1], Z [2]"),)
+    selected, docs = bind_sources(turns, {0: (a, b)}, [0])
+    assert selected[0].text == "X [1], Y [2], Z [1]"
+    assert docs == [b, a]
+
+
+@pytest.mark.parametrize("marker", ["[0]", "[2]"])
+def test_marker_outside_the_reply_sources_is_missing(
+    tmp_path: Path, marker: str
+) -> None:
+    a = doc(tmp_path / "course.pdf", "protein", page=2)
+    with pytest.raises(MissingSource):
+        bind_sources((Turn("assistant", f"A {marker}"),), {0: (a,)}, [0])
+
+
+def test_missing_source() -> None:
+    with pytest.raises(MissingSource):
+        bind_sources((Turn("assistant", "A [1]"),), {}, [0])

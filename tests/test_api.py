@@ -6,7 +6,13 @@ from fastapi.testclient import TestClient
 from langchain_core.documents import Document
 from pypdf import PdfWriter
 
-from notebook.api import ChatMessage, _chat_input, _source_event, create_app
+from notebook.api import (
+    ChatMessage,
+    _chat_input,
+    _source_event,
+    _turn_documents,
+    create_app,
+)
 from notebook.config import Config
 from notebook.conversation import Turn
 from notebook.rag import build_references
@@ -158,3 +164,13 @@ def test_no_question():
     with pytest.raises(HTTPException) as exc:
         _chat_input([_msg("user", " ")])
     assert exc.value.status_code == 400
+
+
+def test_untrusted_source():
+    message = ChatMessage(
+        role="assistant", content="A [1]", embed_url="https://invalid.example"
+    )
+    assert _turn_documents(message) == ()
+    assert _chat_input([_msg("user", "Q"), message, _msg("user", "More?")])[
+        "sources"
+    ] == {}
