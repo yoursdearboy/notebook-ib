@@ -376,3 +376,43 @@ def test_prompt_demands_grounded_cited_answers_in_the_question_language(
     instructions = model.prompts[0][0].content
     for required in ("language of the question", "terminology", "INSUFFICIENT_EVIDENCE"):
         assert required in instructions
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected", "cited"),
+    [
+        ("A [1-2], B [3].", "A [1][2], B [3].", [0, 1, 2]),
+        ("A [2–3].", "A [1][2].", [1, 2]),
+        ("A [3; 1].", "A [1][2].", [2, 0]),
+        ("A 【2】.", "A [1].", [1]),
+    ],
+)
+def test_other_marker_forms_point_to_the_same_passages(
+    reply: str, expected: str, cited: list[int], tmp_path: Path
+) -> None:
+    state, docs = answer_with(tmp_path, reply)
+
+    assert state["answer"] == expected
+    assert state["documents"] == [docs[index] for index in cited]
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("Scores lie in [0, 1] [2].", "Scores lie in [0, 1] [1]."),
+        ("Read arr[1, 2] [2].", "Read arr[1, 2] [1]."),
+    ],
+)
+def test_bracketed_numbers_that_are_not_markers_stay(
+    reply: str, expected: str, tmp_path: Path
+) -> None:
+    state, docs = answer_with(tmp_path, reply)
+
+    assert state["answer"] == expected
+    assert state["documents"] == [docs[1]]
+
+
+@pytest.mark.parametrize("reply", ["Claim [2-9]", "Claim [3-1]"])
+def test_impossible_range_is_rejected(reply: str, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="unknown reference"):
+        answer_with(tmp_path, reply)

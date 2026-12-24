@@ -258,6 +258,29 @@ _INSTRUCTIONS = (
 )
 
 
+# [1], [1, 2], [1; 2], [1-3] and the full-width brackets some models write.
+_MARKER = re.compile(r"[\[【](\d+(?:\s*[,;\-–]\s*\d+)*)[\]】]")
+
+
+def _cited_numbers(marker: re.Match[str]) -> list[int] | None:
+    """The passages a bracket cites, or None if it is ordinary text."""
+    items = [
+        [int(number) for number in re.split("[-–]", item)]
+        for item in re.split("[,;]", marker[1])
+    ]
+    if len(items) > 1 or len(items[0]) > 1:
+        attached = marker.string[: marker.start()][-1:].isalnum()
+        # An interval such as [0, 1] or an index such as x[1, 2].
+        if attached or any(0 in item for item in items):
+            return None
+    numbers: list[int] = []
+    for item in items:
+        if len(item) > 2 or item[0] > item[-1]:
+            raise ValueError(f"The answer contains an unknown reference [{marker[1]}].")
+        numbers.extend(range(item[0], item[-1] + 1))
+    return numbers
+
+
 def _abstention(question: str) -> str:
     if re.search("[а-яё]", question, re.IGNORECASE):
         return "В доступных материалах недостаточно сведений, чтобы ответить на этот вопрос."
@@ -273,8 +296,11 @@ def _cited_answer(question: str, answer: str, documents: list[Document]) -> RagS
     order: list[int] = []
 
     def renumber(marker: re.Match[str]) -> str:
+        cited = _cited_numbers(marker)
+        if cited is None:
+            return marker[0]
         numbers = []
-        for citation in map(int, marker[1].split(",")):
+        for citation in cited:
             if not 1 <= citation <= len(documents):
                 raise ValueError(f"The answer contains an unknown reference [{citation}].")
             if citation not in order:
@@ -282,8 +308,8 @@ def _cited_answer(question: str, answer: str, documents: list[Document]) -> RagS
             numbers.append(f"[{order.index(citation) + 1}]")
         return "".join(numbers)
 
-    # Models also write [1, 2], which the viewer cannot link.
-    answer = re.sub(r"\[(\d+(?:\s*,\s*\d+)*)\]", renumber, answer)
+    # The viewer links only single [n] markers.
+    answer = _MARKER.sub(renumber, answer)
     if not order or _INSUFFICIENT in answer:
         return {"answer": _abstention(question), "documents": []}
     return {"answer": answer, "documents": [documents[n - 1] for n in order]}
