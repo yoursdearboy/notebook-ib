@@ -15,3 +15,5 @@ wheels/
 .pytest_cache/
 .coverage
 .webui_secret_key
+# Course materials indexed locally; never committed.
+/documents/
