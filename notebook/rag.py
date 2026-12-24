@@ -5,6 +5,7 @@ import json
 import math
 import re
 import uuid
+from typing import Any
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -39,6 +40,7 @@ class IndexStore:
         self._pg_engine = PGEngine.from_connection_string(config.database_url)
         self._vector_store: PGVectorStore | None = None
         self._closed = False
+        self._reranker: Any = None
 
     def _assert_config(self, embedding_model: str, embedding_dimension: int) -> None:
         if (
@@ -145,6 +147,35 @@ class IndexStore:
             )
 
     def search(self, question: str, k: int) -> list[Document]:
+        """The k best passages: vector candidates, reranked if a model is configured."""
+        if not self.config.reranker_model:
+            return self.candidates(question, k)
+        pool = self.candidates(question, max(self.config.candidate_k, k))
+        if len(pool) <= 1:
+            return pool
+        return self._rerank(question, pool)[:k]
+
+    def _rerank(self, question: str, pool: list[Document]) -> list[Document]:
+        name = self.config.reranker_model
+        try:
+            if self._reranker is None:
+                # Imported on first use: it loads torch.
+                from sentence_transformers import CrossEncoder
+
+                self._reranker = CrossEncoder(name)
+            scores = self._reranker.predict(
+                [(question, document.page_content) for document in pool]
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"The reranker model '{name}' could not score passages: {exc}"
+            ) from exc
+        # sorted() is stable, so tied scores keep their vector order.
+        order = sorted(range(len(pool)), key=lambda index: -float(scores[index]))
+        return [pool[index] for index in order]
+
+    def candidates(self, question: str, k: int) -> list[Document]:
+        """Up to k passages in vector-similarity order."""
         self.check_compatible()
         with self._sql_engine.connect() as connection:
             count = connection.execute(
