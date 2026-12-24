@@ -99,3 +99,29 @@ def test_provider_failure_propagates():
     model.invoke.side_effect = RuntimeError("down")
     with pytest.raises(RuntimeError, match="down"):
         resolve(model, "Q?", ())
+
+
+@pytest.mark.parametrize(
+    ("response", "kind"),
+    [
+        # Seen from Qwen2.5-7B: an unused field is left out, or an unused reply
+        # holds a raw line break.
+        ('{"kind": "search", "positions": [1], "query": "protein"}', "search"),
+        (
+            '{"kind": "history", "positions": [1], "query": "", "reply": "a\nb"}',
+            "history",
+        ),
+    ],
+)
+def test_flaws_in_unused_fields_do_not_discard_a_decision(response, kind):
+    model = Mock()
+    model.invoke.return_value = response
+    decision = resolve(model, "Explain", TURNS)
+    assert (decision.kind, decision.positions) == (kind, [1])
+
+
+@pytest.mark.parametrize("kind", ["history", "search", "clarify"])
+def test_missing_needed_field_asks(kind):
+    model = Mock()
+    model.invoke.return_value = json.dumps({"kind": kind})
+    assert resolve(model, "Explain", TURNS).kind == "clarify"

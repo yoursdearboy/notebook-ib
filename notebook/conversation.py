@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict
 
 __all__ = ["Decision", "Turn", "resolve", "response_text"]
 
@@ -59,10 +59,13 @@ Rules:
 - "first answer", "second answer" and so on count assistant turns only: use "answer_number".
 - "The answers above" or "all answers" means every assistant turn. "The previous answer" means \
 the last assistant turn.
-- To work on an answer select its assistant turn, not the user's question.
+- To work on an answer select its assistant turn, not the user's question. For example, with \
+turns 0 user, 1 assistant (answer_number 1), 2 user, 3 assistant (answer_number 2), "the first \
+answer" is position 1 and "the answers above" are positions [1, 3].
 - "faithful" is true only for "history" requests that must keep the whole content, such as a \
 translation. It is false for a summary, a shorter version or a comparison.
-- Use "" and [] for fields that do not apply."""
+- Only choose, do not carry out the request. "reply" must be "" unless kind is "clarify", and \
+"query" must be "" unless kind is "search"."""
 
 
 @dataclass(frozen=True)
@@ -75,9 +78,10 @@ class Decision(BaseModel):
     model_config = ConfigDict(strict=True)
 
     kind: Literal["history", "search", "clarify"]
-    positions: list[int]
-    query: str
-    reply: str
+    # Which of these a decision needs depends on its kind; see _valid.
+    positions: list[int] = []
+    query: str = ""
+    reply: str = ""
     faithful: bool = False
 
 
@@ -140,8 +144,9 @@ def resolve(
         text = fenced[1]
     fallback = _clarify(_UNCLEAR if history else _NO_HISTORY)
     try:
-        decision = Decision.model_validate_json(text)
-    except ValidationError:
+        # Not strict: models put raw line breaks inside JSON strings.
+        decision = Decision.model_validate(json.loads(text, strict=False))
+    except ValueError:  # Includes JSONDecodeError and ValidationError.
         return fallback
     if not _valid(decision, len(history)):
         return fallback
