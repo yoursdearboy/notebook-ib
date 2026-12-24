@@ -153,7 +153,7 @@ class IndexStore:
         pool = self.candidates(question, max(self.config.candidate_k, k))
         if len(pool) <= 1:
             return pool
-        return self._rerank(question, pool)[:k]
+        return _retain_continuation(self._rerank(question, pool)[:k], pool)
 
     def _rerank(self, question: str, pool: list[Document]) -> list[Document]:
         name = self.config.reranker_model
@@ -211,6 +211,32 @@ class IndexStore:
         except RuntimeError:
             # The CLI is synchronous; this only applies if a caller already owns an event loop.
             pass
+
+
+def _retain_continuation(
+    selected: list[Document], candidates: list[Document]
+) -> list[Document]:
+    """Give the last slot to the page that follows one of the two leading matches.
+
+    An explanation often runs onto the next page, which scores lower on its own
+    than passages repeating its opening. Candidates are in vector order.
+    """
+    if len(selected) < 3:
+        return selected
+
+    def place(document: Document) -> tuple[object, object]:
+        return document.metadata.get("source"), document.metadata.get("page")
+
+    covered = {place(document) for document in selected}
+    following = {
+        (source, page + 1)
+        for source, page in map(place, selected[:2])
+        if isinstance(page, int)
+    } - covered
+    for document in candidates:
+        if place(document) in following:
+            return [*selected[:-1], document]
+    return selected
 
 
 class RagState(TypedDict, total=False):

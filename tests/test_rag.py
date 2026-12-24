@@ -263,3 +263,48 @@ def test_unavailable_reranker_is_an_explicit_error(
 
     with pytest.raises(RuntimeError, match="reranker model 'test/reranker'"):
         store.search("q", 1)
+
+
+def passage(source: Path, content: str, page: int) -> Document:
+    return doc(source, content, page=page)
+
+
+def test_retain_adjacent_pdf_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    book, other = tmp_path / "bio.pdf", tmp_path / "other.pdf"
+    primary = passage(book, "primary", 15)
+    secondary = passage(book, "secondary", 16)
+    repeated = passage(book, "repeated intro", 15)
+    again = passage(book, "repeated again", 16)
+    continuation = passage(book, "quaternary", 17)
+    weaker = passage(book, "page 17 footer", 17)
+    other_book = passage(other, "unrelated", 17)
+    pool = [other_book, primary, secondary, repeated, again, continuation, weaker]
+    scorer = RecordingScorer([0.1, 0.9, 0.8, 0.7, 0.6, 0.2, 0.3])
+    store, _ = reranking_store(monkeypatch, pool, scorer)
+
+    result = store.search("four levels", 4)
+
+    assert result == [primary, secondary, repeated, continuation]
+
+
+@pytest.mark.parametrize("k", [2, 4])
+def test_ranking_is_unchanged_without_room_or_a_continuation(
+    k: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    book, other = tmp_path / "bio.pdf", tmp_path / "other.pdf"
+    ranked = [
+        passage(book, "a", 15),
+        passage(book, "b", 20),
+        passage(book, "c", 30),
+        passage(book, "d", 40),
+    ]
+    # Another book's page 16 never continues bio.pdf; page 17 does not follow 15.
+    pool = ranked + [passage(other, "e", 16), passage(book, "f", 17)]
+    if k == 2:
+        pool.append(passage(book, "g", 16))
+    scorer = RecordingScorer([9 - index for index in range(len(pool))])
+    store, _ = reranking_store(monkeypatch, pool, scorer)
+
+    assert store.search("q", k) == ranked[:k]
