@@ -218,8 +218,8 @@ def bind_sources(
     """
     numbers: dict[tuple[int, int], int] = {}
     documents: list[Document] = []
-    selected: list[Turn] = []
-    for position in positions:
+
+    def bind(position: int) -> Turn:
         known = sources.get(position, ())
 
         def renumber(match: re.Match[str]) -> str:
@@ -233,8 +233,9 @@ def bind_sources(
             return f"[{numbers[key]}]"
 
         turn = turns[position]
-        selected.append(replace(turn, text=_CITATION.sub(renumber, turn.text)))
-    return tuple(selected), documents
+        return replace(turn, text=_CITATION.sub(renumber, turn.text))
+
+    return tuple(bind(position) for position in positions), documents
 
 
 def _validate_citations(answer: str, reference_count: int) -> None:

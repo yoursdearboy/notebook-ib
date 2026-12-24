@@ -1,3 +1,6 @@
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -15,7 +18,7 @@ from notebook.api import (
 )
 from notebook.config import Config
 from notebook.conversation import Turn
-from notebook.rag import build_references
+from notebook.rag import build_graph, build_references
 
 
 def test_models_list_uses_friendly_name_and_preserves_api_id() -> None:
@@ -174,3 +177,112 @@ def test_untrusted_source():
     assert _chat_input([_msg("user", "Q"), message, _msg("user", "More?")])[
         "sources"
     ] == {}
+
+
+class _ScriptedChats:
+    """Answers chat A from its history and asks chat B for a topic.
+
+    Both chats meet inside their first model call, so the requests overlap.
+    """
+
+    def __init__(self) -> None:
+        self.barrier = threading.Barrier(2, timeout=10)
+        self.prompts: dict[str, list[str]] = {"a": [], "b": []}
+
+    def invoke(self, messages):
+        prompt = "\n".join(str(message.content) for message in messages)
+        chat = "a" if "request-a" in prompt else "b"
+        self.prompts[chat].append(prompt)
+        if len(self.prompts[chat]) == 1:
+            self.barrier.wait()
+            decision = {"kind": "clarify", "positions": [], "query": "", "reply": ""}
+            if chat == "a":
+                decision |= {"kind": "history", "positions": [1], "faithful": True}
+            else:
+                decision["reply"] = "Which topic do you mean?"
+            return json.dumps(decision)
+        return "A-only [1]"
+
+
+@pytest.mark.parametrize("stream_a", [True, False])
+@pytest.mark.parametrize("stream_b", [True, False])
+@pytest.mark.parametrize("b_first", [True, False])
+def test_interleaved_chats(monkeypatch, stream_a, stream_b, b_first):
+    # Open WebUI does not return sources, so supply the mapping it lacks.
+    source = Document(
+        page_content="Evidence", metadata={"source": "course.pdf", "page": 2}
+    )
+    monkeypatch.setattr(
+        "notebook.api._turn_documents",
+        lambda message: (source,) if "A-only" in message.content else (),
+    )
+    model = _ScriptedChats()
+    app = create_app(Config())
+    app.state.graph = build_graph(None, model, k=3)  # Any search would fail.
+    client = TestClient(app)
+
+    def ask(messages, stream):
+        body = {"model": "notebook-rag", "messages": messages, "stream": stream}
+        return client.post("/v1/chat/completions", json=body)
+
+    chat_a = [
+        {"role": "user", "content": "Q"},
+        {"role": "assistant", "content": "A-only [1]"},
+        {"role": "user", "content": "Translate it request-a"},
+    ]
+    chat_b = [{"role": "user", "content": "Explain our discussion"}]
+    calls = [("a", chat_a, stream_a), ("b", chat_b, stream_b)]
+    if b_first:
+        calls.reverse()
+    with ThreadPoolExecutor(2) as pool:
+        futures = {name: pool.submit(ask, *args) for name, *args in calls}
+        response_a, response_b = futures["a"].result(), futures["b"].result()
+
+    assert model.prompts["b"] and "A-only" not in str(model.prompts["b"])
+    assert "Explain our discussion" not in str(model.prompts["a"])
+    assert "A-only" not in response_b.text
+    assert "course.pdf" not in response_b.text
+    assert "topic" in response_b.text.lower()
+    if stream_a:
+        assert "course.pdf" in response_a.text and "[DONE]" in response_a.text
+    else:
+        content = response_a.json()["choices"][0]["message"]["content"]
+        assert "A-only" in content
+
+
+def test_follow_up_without_known_sources_emits_no_links():
+    class Model:
+        replies = iter(
+            [
+                json.dumps(
+                    {
+                        "kind": "history",
+                        "positions": [1],
+                        "query": "",
+                        "reply": "",
+                        "faithful": True,
+                    }
+                ),
+                "Б [1]",
+            ]
+        )
+
+        def invoke(self, messages):
+            return next(self.replies)
+
+    app = create_app(Config())
+    app.state.graph = build_graph(None, Model(), k=3)
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        json={
+            "stream": True,
+            "messages": [
+                {"role": "user", "content": "Q"},
+                {"role": "assistant", "content": "B [1]"},
+                {"role": "user", "content": "Translate"},
+            ],
+        },
+    )
+    assert "Б [1]" in response.text
+    assert "source links are unavailable" in response.text
+    assert '"type": "source"' not in response.text
