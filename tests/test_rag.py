@@ -159,7 +159,7 @@ class RecordingScorer:
         self.loaded: list[str] = []
         self.pairs: list[tuple[str, str]] = []
 
-    def __call__(self, model_name: str) -> "RecordingScorer":
+    def __call__(self, model_name: str) -> RecordingScorer:
         self.loaded.append(model_name)
         return self
 
