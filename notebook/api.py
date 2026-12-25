@@ -6,6 +6,7 @@ import json
 import logging
 import time
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -78,10 +79,17 @@ def _completion(completion_id: str, created: int, answer: str) -> dict[str, Any]
     }
 
 
-def _source_event(reference: Reference) -> dict[str, Any]:
+def _source_name(reference: Reference) -> str:
+    return (
+        reference["title"]
+        or f"{Path(reference['path']).name} ({reference['location']})"
+    )
+
+
+def _source_event(reference: Reference, name: str | None = None) -> dict[str, Any]:
     """An Open WebUI citation event; one per chunk so [n] markers line up."""
     path = reference["path"]
-    title = reference["title"] or f"{Path(path).name} ({reference['location']})"
+    title = name or _source_name(reference)
     source = {"id": f"{path}#{reference['index']}", "name": title}
     if embed_url := asset_embed_url(path, reference["location"], reference["title"]):
         source["embed_url"] = embed_url
@@ -117,8 +125,15 @@ def _stream(
         return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
     yield chunk({"role": "assistant", "content": ""})
+    # Open WebUI counts distinct names to place [n], so passages sharing a page
+    # or a document title need a suffix.
+    seen: Counter[str] = Counter()
     for reference in references or []:
-        yield chunk({}, event=_source_event(reference))
+        name = _source_name(reference)
+        seen[name] += 1
+        if seen[name] > 1:
+            name = f"{name} · {seen[name]}"
+        yield chunk({}, event=_source_event(reference, name))
     yield chunk({"content": answer})
     yield chunk({}, "stop")
     yield "data: [DONE]\n\n"

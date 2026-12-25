@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from langchain_core.documents import Document
 from pypdf import PdfWriter
 
-from notebook.api import _source_event, create_app
+from notebook.api import _source_event, _stream, create_app
 from notebook.config import Config
 from notebook.rag import build_references
 
@@ -176,3 +176,31 @@ def test_streamed_citation_pages(tmp_path, monkeypatch, reply, answer, pages):
         assert content == answer
     else:
         assert "недостаточно" in content
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        (None, ["bio.pdf (page 11)", "bio.pdf (page 11) · 2", "bio.pdf (page 12)"]),
+        ("Campbell", ["Campbell", "Campbell · 2", "Campbell · 3"]),
+    ],
+)
+def test_streamed_source_names_are_unique_per_passage(title, expected):
+    # Open WebUI numbers inline [n] markers by distinct source name.
+    documents = [
+        Document(
+            page_content=text,
+            metadata={"source": "bio.pdf", "page": page, "title": title},
+        )
+        for text, page in (("a", 11), ("b", 11), ("c", 12))
+    ]
+
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in _stream("id", 0, "answer", build_references(documents))
+        if line.startswith("data: {")
+    ]
+
+    sources = [e["event"]["data"] for e in events if "event" in e]
+    assert [s["source"]["name"] for s in sources] == expected
+    assert [s["metadata"][0]["name"] for s in sources] == expected
