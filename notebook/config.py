@@ -20,6 +20,8 @@ class Config:
     chunk_size: int = 1000
     chunk_overlap: int = 200
     retrieval_k: int = 4
+    candidate_k: int = 40
+    reranker_model: str = ""
 
     @classmethod
     def from_env(
@@ -53,6 +55,8 @@ class Config:
                 chunk_size=int(values.get("CHUNK_SIZE", "1000")),
                 chunk_overlap=int(values.get("CHUNK_OVERLAP", "200")),
                 retrieval_k=int(values.get("RETRIEVAL_K", "4")),
+                candidate_k=int(values.get("CANDIDATE_K", "40")),
+                reranker_model=values.get("RERANKER_MODEL", "").strip(),
             )
         except (TypeError, ValueError) as exc:
             raise ValueError(
@@ -69,4 +73,6 @@ class Config:
             )
         if configured.retrieval_k <= 0:
             raise ValueError("RETRIEVAL_K must be positive.")
+        if configured.candidate_k <= 0:
+            raise ValueError("CANDIDATE_K must be positive.")
         return configured

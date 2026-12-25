@@ -1,10 +1,12 @@
+import json
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.documents import Document
 from pypdf import PdfWriter
 
-from notebook.api import _source_event, create_app
+from notebook.api import _source_event, _stream, create_app
 from notebook.config import Config
 from notebook.rag import build_references
 
@@ -119,3 +121,86 @@ def test_title_names_the_citation_and_the_viewer_link(tmp_path, monkeypatch):
     assert citation["source"]["name"] == "Annual report"
     args = parse_qs(urlsplit(citation["source"]["embed_url"]).query)
     assert args["title"] == ["Annual report"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "answer", "pages"),
+    [
+        (
+            "Четвертичная [3], третичная [2], снова [3].",
+            "Четвертичная [1], третичная [2], снова [1].",
+            ["17", "16"],
+        ),
+        ("INSUFFICIENT_EVIDENCE", None, []),
+    ],
+)
+def test_streamed_citation_pages(tmp_path, monkeypatch, reply, answer, pages):
+    monkeypatch.setenv("NOTEBOOK_ASSETS_ROOT", str(tmp_path))
+    monkeypatch.setenv("NOTEBOOK_ASSETS_BASE_URL", "http://testserver")
+    monkeypatch.setenv("NOTEBOOK_ASSETS_LINK_SECRET", "test-only")
+    (tmp_path / "bio.pdf").touch()
+    documents = [
+        Document(page_content=f"page {page}", metadata={"source": "bio.pdf", "page": page})
+        for page in (15, 16, 17)
+    ]
+
+    class Model:
+        def invoke(self, prompt):
+            return reply
+
+    monkeypatch.setattr("notebook.api.init_embeddings", lambda model: None)
+    monkeypatch.setattr("notebook.api.init_chat_model", lambda model: Model())
+    monkeypatch.setattr(
+        "notebook.api.IndexStore.search", lambda self, question, k: documents
+    )
+
+    with TestClient(create_app(Config())) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "messages": [{"role": "user", "content": "Уровни структуры белка?"}],
+                "stream": True,
+            },
+        )
+
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.text.splitlines()
+        if line.startswith("data: {")
+    ]
+    sources = [e["event"]["data"]["source"] for e in events if "event" in e]
+    content = "".join(e["choices"][0]["delta"].get("content", "") for e in events)
+    assert [parse_qs(urlsplit(s["embed_url"]).query)["page"][0] for s in sources] == pages
+    assert all("bio.pdf" in s["id"] for s in sources)
+    if answer:
+        assert content == answer
+    else:
+        assert "недостаточно" in content
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        (None, ["bio.pdf (page 11)", "bio.pdf (page 11) · 2", "bio.pdf (page 12)"]),
+        ("Campbell", ["Campbell", "Campbell · 2", "Campbell · 3"]),
+    ],
+)
+def test_streamed_source_names_are_unique_per_passage(title, expected):
+    # Open WebUI numbers inline [n] markers by distinct source name.
+    documents = [
+        Document(
+            page_content=text,
+            metadata={"source": "bio.pdf", "page": page, "title": title},
+        )
+        for text, page in (("a", 11), ("b", 11), ("c", 12))
+    ]
+
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in _stream("id", 0, "answer", build_references(documents))
+        if line.startswith("data: {")
+    ]
+
+    sources = [e["event"]["data"] for e in events if "event" in e]
+    assert [s["source"]["name"] for s in sources] == expected
+    assert [s["metadata"][0]["name"] for s in sources] == expected

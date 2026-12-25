@@ -51,6 +51,23 @@ EMBEDDING_DIMENSION=384
 
 The example configuration is built for lightweight local development. Embeddings use the small `all-MiniLM-L6-v2` model (about 90 MB, downloaded on first use, no API key), so retrieval is real semantic search. The `extractive:top-passage` chat backend runs no LLM: it answers with the top retrieved passage and its citation, so the output shows what retrieval returned. For generated answers, set a LangChain `provider:model` chat identifier and its credentials, and optionally a stronger embedding model such as `huggingface:BAAI/bge-m3` with `EMBEDDING_DIMENSION=1024`. Changing the embedding model or dimension requires a fresh index because vectors from different embedding spaces cannot be mixed.
 
+### Questions in another language than the documents
+
+To ask in Russian about English materials, index with a multilingual embedding model, rerank a wider pool with a local cross-encoder, and generate with a local model:
+
+```dotenv
+CHAT_MODEL=huggingface:Qwen/Qwen3-4B
+EMBEDDING_MODEL=huggingface:BAAI/bge-m3
+EMBEDDING_DIMENSION=1024
+RERANKER_MODEL=cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
+CANDIDATE_K=40
+RETRIEVAL_K=4
+```
+
+Changing the embedding model needs a fresh index (`bin/migrate --fresh`). Search fetches `CANDIDATE_K` passages by vector similarity, reorders them with the reranker, and passes the best `RETRIEVAL_K` to the chat model; the last of those may be swapped for the page that follows one of the two leading ones. A blank `RERANKER_MODEL` keeps plain vector search.
+
+The models download on first use: about 2.3 GB (embeddings), 0.5 GB (reranker), and 8 GB (chat). On 4 CPU cores without a GPU, scoring 40 passages takes about 2 seconds and an answer takes one to two minutes; allow 16 GB of RAM. `BAAI/bge-reranker-v2-m3` also ranked the textbook definition first but took about 20 seconds per question.
+
 ## Use
 
 Leave `bin/serve` running and open a second terminal in the project directory. Index one supported file or recursively scan a directory. Unsupported file types in a directory are skipped. A corrupt supported file is reported while other files continue to index; any file failure gives the command a nonzero exit status.
@@ -91,7 +108,7 @@ Retrieved references:
 
 Reindex a source after editing it. Each successful indexing operation replaces all stored chunks for that source, including chunks from an older, longer version. Files removed from a directory are not automatically removed from the index. PostgreSQL stores the index across runs.
 
-PDF ingestion extracts embedded text with the `pypdf` loader; scanned PDFs without a text layer are not supported. Retrieval can return irrelevant passages, so the model is instructed to abstain when evidence is insufficient. Citation numbers are checked against retrieved chunks, and every retrieved chunk is shown in the reference list. These checks help trace an answer but cannot guarantee that each claim is supported by its citation.
+PDF ingestion extracts embedded text with the `pypdf` loader; scanned PDFs without a text layer are not supported. Retrieval can return irrelevant passages, so the model is instructed to abstain when evidence is insufficient. An answer that cites nothing is replaced by that abstention (in Russian for a Russian question, otherwise in English). Citation numbers are checked against retrieved chunks, renumbered in order of first use, and only cited chunks are shown in the reference list. These checks help trace an answer but cannot guarantee that each claim is supported by its citation.
 
 ## Open WebUI configuration
 
@@ -130,6 +147,8 @@ The browser loads PDF.js from `cdn.jsdelivr.net` and the PDF viewer's font from 
 
 ## Tests
 
+`uv run pytest` runs everything. Tests whose prerequisites below are missing are skipped.
+
 Run the provider-independent checks with:
 
 ```sh
@@ -142,6 +161,12 @@ Storage integration tests use a separate database named `rag_test`; they never t
 docker compose exec -T db createdb -U rag rag_test
 RAG_DATABASE_URL=postgresql+psycopg://rag:rag@localhost:6024/rag_test EMBEDDING_MODEL=huggingface:fake-embedding-v1 EMBEDDING_DIMENSION=3 uv run bin/migrate
 RAG_TEST_DATABASE_URL=postgresql+psycopg://rag:rag@localhost:6024/rag_test uv run pytest tests/test_storage.py -q
+```
+
+`tests/test_multilingual.py` asks the questions of [issue #12](https://github.com/yoursdearboy/notebook-ib/issues/12) about the course textbook, using the models listed in [Questions in another language than the documents](#questions-in-another-language-than-the-documents). It needs the original PDF at `documents/bio.pdf` (kept out of Git and verified by checksum) and `RAG_TEST_DATABASE_URL` for a user allowed to create databases; it recreates its own `rag_test_multilingual` database. It takes about 10 minutes on 4 CPU cores:
+
+```sh
+RAG_TEST_DATABASE_URL=postgresql+psycopg://rag:rag@localhost:6024/rag_test uv run pytest -s tests/test_multilingual.py
 ```
 
 To stop PostgreSQL while preserving its data, run:
