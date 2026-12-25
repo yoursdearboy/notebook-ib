@@ -14,12 +14,14 @@ from typing import Any, Literal
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from langchain.embeddings import init_embeddings
+from langchain_core.documents import Document
 from pydantic import BaseModel, ConfigDict
 
 from notebook.asset_citations import asset_embed_url
 from notebook.config import Config
+from notebook.conversation import Turn
 from notebook.models import init_chat_model
-from notebook.rag import IndexStore, Reference, build_graph, build_references
+from notebook.rag import IndexStore, RagState, Reference, build_graph, build_references
 
 __all__ = ["create_app"]
 
@@ -53,12 +55,39 @@ def _text(content: str | list[dict[str, Any]] | None) -> str:
     )
 
 
-def _last_user_question(messages: list[ChatMessage]) -> str:
-    # Each question is answered independently, as in the CLI.
-    for message in reversed(messages):
-        if message.role == "user" and _text(message.content).strip():
-            return _text(message.content).strip()
-    raise HTTPException(status_code=400, detail="No user message found.")
+def _turn_documents(message: ChatMessage) -> tuple[Document, ...]:
+    """The documents behind the [n] markers of an earlier reply.
+
+    Always empty: Open WebUI sends back only the role and text of earlier
+    messages, not the source events we emitted, and any other field comes from
+    the client and is not trusted.
+    """
+    return ()
+
+
+def _chat_input(messages: list[ChatMessage]) -> RagState:
+    """The latest question and the user and assistant turns before it."""
+    turns: list[Turn] = []
+    sources: dict[int, tuple[Document, ...]] = {}
+    question: int | None = None
+    for message in messages:
+        text = _text(message.content).strip()
+        if text and message.role in ("user", "assistant"):
+            if message.role == "user":
+                question = len(turns)
+            elif documents := _turn_documents(message):
+                sources[len(turns)] = documents
+            turns.append(Turn(message.role, text))
+    if question is None:
+        raise HTTPException(status_code=400, detail="No user message found.")
+    history = tuple(turns[:question])
+    return {
+        "question": turns[question].text,
+        "history": history,
+        "sources": sources,
+        # A chat opens with a question, so a leading reply means turns are missing.
+        "incomplete": bool(history) and history[0].role == "assistant",
+    }
 
 
 def _completion(completion_id: str, created: int, answer: str) -> dict[str, Any]:
@@ -165,10 +194,10 @@ def create_app(config: Config | None = None) -> FastAPI:
     # call does not stall the event loop.
     @app.post("/v1/chat/completions")
     def chat_completions(request: ChatCompletionRequest):
-        question = _last_user_question(request.messages)
+        chat = _chat_input(request.messages)
         references: list[Reference] = []
         try:
-            state = app.state.graph.invoke({"question": question})
+            state = app.state.graph.invoke(chat)
             # Open WebUI shows references as citations, so they are sent as
             # events rather than appended to the answer text.
             answer = state["answer"]

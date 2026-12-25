@@ -1,6 +1,6 @@
 # Local document RAG proof of concept
 
-Index local text, Markdown, and PDFs into PostgreSQL with pgvector, then ask questions about them in Open WebUI. Each answer uses the latest question and includes references to the source file and page or line range.
+Index local text, Markdown, and PDFs into PostgreSQL with pgvector, then ask questions about them in Open WebUI. Follow-up questions use the current chat, and answers from the documents include references to the source file and page or line range.
 
 ## Setup
 
@@ -65,6 +65,21 @@ In Open WebUI, ask the Bioinformatics Institute model a question about the docum
 uv run python -m notebook ask "What color was the comet?"
 ```
 
+### Follow-up questions
+
+In Open WebUI a question can refer to earlier turns of the current chat. The chat model first decides what the request needs:
+
+- **Earlier answers are enough** ("Translate the answers above", "Make that shorter"): the selected answers are reworked without a new search. A translation keeps their order, meaning, citation numbers, and even mistakes unless you ask for a correction.
+- **Course material is needed** ("Explain this in more detail"): the topic is taken from the chat, the documents are searched, and the answer cites what was found.
+- **The reference is missing or unclear**: the assistant asks for the topic or the text instead of searching or guessing.
+
+Limits:
+
+- Only the active branch of the current chat is used. Other chats, including those of the same account, are never read, and `notebook ask` answers each question on its own.
+- Open WebUI does not send the sources of earlier answers back. A reworked answer therefore keeps the citation numbers but has no source links, and says so; use the links under the original answer.
+- Once the earlier turns exceed 32,000 characters, or the chat arrives without its beginning, the assistant asks you to start a new chat or paste the relevant text.
+- Each chat message takes one extra model call. `CHAT_MODEL=extractive:top-passage` runs no LLM, so it ignores the chat and searches for the latest question as written.
+
 Give a single file a display title with `--title`; it replaces the file name and page or line location in references and in the PDF viewer heading. Reindexing without `--title` clears it.
 
 ```sh
@@ -116,7 +131,7 @@ location / {
 
 This also proxies `/citation-assets/*`, whose signatures the app checks, and the websocket. Setting `HOST=0.0.0.0` without nginx in front exposes `/v1`. nginx may serve the built frontend (`FRONTEND_BUILD_DIR`, produced by `bin/frontend`) as static files, but that is optional.
 
-Open WebUI stores its users, chats, and settings in `$DATA_DIR/webui.db`. The RAG index uses `RAG_DATABASE_URL` from `.env` (formerly `DATABASE_URL`; rename it in an existing `.env`, because a leftover `DATABASE_URL` is picked up by Open WebUI). Do not set `DATABASE_URL`: Open WebUI would use it instead of its own SQLite file. Open WebUI stores its embeddings in its own `document_chunk` table in the same PostgreSQL database (`PGVECTOR_DB_URL` in `.env`). The suggestions on the empty chat come from `prompt_suggestions.json` (set `NOTEBOOK_PROMPT_SUGGESTIONS` to its path, relative to the working directory; unset, Open WebUI keeps its own, and a missing file stops startup; a list of `title` pairs and `content`), applied at each start. The model appears as Bioinformatics Institute, with the Institute logo from `notebook/brand/` (served at `/static/favicon.png` and friends, which also replaces Open WebUI's own logo and name), and keeps the API ID `notebook-rag`. Each answer uses the last user message and includes references.
+Open WebUI stores its users, chats, and settings in `$DATA_DIR/webui.db`. The RAG index uses `RAG_DATABASE_URL` from `.env` (formerly `DATABASE_URL`; rename it in an existing `.env`, because a leftover `DATABASE_URL` is picked up by Open WebUI). Do not set `DATABASE_URL`: Open WebUI would use it instead of its own SQLite file. Open WebUI stores its embeddings in its own `document_chunk` table in the same PostgreSQL database (`PGVECTOR_DB_URL` in `.env`). The suggestions on the empty chat come from `prompt_suggestions.json` (set `NOTEBOOK_PROMPT_SUGGESTIONS` to its path, relative to the working directory; unset, Open WebUI keeps its own, and a missing file stops startup; a list of `title` pairs and `content`), applied at each start. The model appears as Bioinformatics Institute, with the Institute logo from `notebook/brand/` (served at `/static/favicon.png` and friends, which also replaces Open WebUI's own logo and name), and keeps the API ID `notebook-rag`. Answers use the last user message together with the earlier turns of the same chat; see [Follow-up questions](#follow-up-questions).
 
 The initial Open WebUI defaults are in `.env.example`; copy them into `.env`, since a `.env` made from an older example lacks them. `DEFAULT_MODELS=notebook-rag` selects the model, the theme hides the model picker, and `ENABLE_EVALUATION_ARENA_MODELS=false` removes the Arena model. `USER_PERMISSIONS_CHAT_CONTROLS=false` hides the Chat Controls panel, and `USER_PERMISSIONS_CHAT_WEB_UPLOAD=false` disables Attach Webpage for regular users. Admins are exempt from those permissions. A model entry saved in **Admin Panel > Settings > Models** overrides the name from the API, so rename it there if it still shows `notebook-rag`. If Open WebUI already has saved settings, set the default model in the admin model settings and update **Chat Controls** and **Allow Web Upload** under **Admin Panel > Users > Groups > Default Permissions** and in any applicable group permissions.
 
